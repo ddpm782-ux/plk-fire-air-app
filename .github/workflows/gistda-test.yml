@@ -1,0 +1,51 @@
+# ทดสอบว่า GitHub (เครือข่าย Microsoft Azure) โหลดไฟล์ของ GISTDA ได้หรือไม่
+# ทำงานทุกชั่วโมง (นาทีที่ 25) และกดสั่งทำงานเองได้ที่แท็บ Actions
+# ไม่แตะระบบเดิม ไม่บันทึกไฟล์ใด ๆ ลง Repository — ผลอยู่ในหน้า Actions เท่านั้น
+# ทดสอบเสร็จแล้ว ลบไฟล์นี้ทิ้งได้เลย
+name: GISTDA connectivity test
+
+on:
+  schedule:
+    - cron: '25 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: ลองโหลดไฟล์สรุปรายวันและ API ของ GISTDA
+        shell: bash
+        run: |
+          set +e
+          NOW=$(TZ=Asia/Bangkok date '+%Y-%m-%d %H:%M')
+          IP=$(curl -s --max-time 10 https://api.ipify.org)
+          echo "## ทดสอบเมื่อ $NOW (เวลาไทย) · ที่อยู่เครื่อง GitHub: $IP" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| รายการ | ผล | HTTP | ขนาด (ไบต์) | เวลา (วิ) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for K in 1 2; do
+            D=$(TZ=Asia/Bangkok date -d "-$K day" '+%Y%m%d')
+            Y=${D:0:4}
+            URL="https://disaster.gistda.or.th/api/v2/file/download?f=Fire/y${Y}/80_Report/Excel/N_Vi2_Day/N_Vi2_${D}.xlsx"
+            OUT=$(curl -s -o /tmp/f.xlsx -w '%{http_code} %{size_download} %{time_total}' --max-time 60 "$URL")
+            RC=$?
+            read CODE SIZE T <<< "$OUT"
+            if [ $RC -ne 0 ]; then RES="❌ เชื่อมต่อไม่ได้ (curl $RC)";
+            elif [ "$CODE" = "200" ] && [ "$(head -c 2 /tmp/f.xlsx)" = "PK" ]; then RES="✅ โหลดได้";
+            elif [ "$CODE" = "404" ]; then RES="⏳ ยังไม่เผยแพร่";
+            else RES="⚠️ ตอบกลับผิดปกติ"; fi
+            echo "| ไฟล์ N_Vi2_$D | $RES | $CODE | $SIZE | $T |" >> "$GITHUB_STEP_SUMMARY"
+            echo "ไฟล์ $D: $RES (HTTP $CODE, $SIZE ไบต์, $T วิ)"
+          done
+          # ทดสอบการเชื่อมต่อ API (ไม่ส่ง API Key จึงควรได้ 401/403 = เชื่อมต่อได้)
+          OUT=$(curl -s -o /dev/null -w '%{http_code} %{size_download} %{time_total}' --max-time 60 "https://api-gateway.gistda.or.th/api/2.0/resources/features/viirs/1day?limit=1&offset=0&pv_idn=65")
+          RC=$?
+          read CODE SIZE T <<< "$OUT"
+          if [ $RC -ne 0 ]; then RES="❌ เชื่อมต่อไม่ได้ (curl $RC)"; else RES="✅ เชื่อมต่อได้"; fi
+          echo "| API (ทดสอบการเชื่อมต่อ ไม่ใช้ Key) | $RES | $CODE | $SIZE | $T |" >> "$GITHUB_STEP_SUMMARY"
+          echo "API: $RES (HTTP $CODE)"
+          exit 0
