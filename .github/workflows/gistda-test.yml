@@ -1,7 +1,7 @@
-# ทดสอบว่า GitHub (เครือข่าย Microsoft Azure) โหลดไฟล์ของ GISTDA ได้หรือไม่
+# ทดสอบว่า GitHub (เครือข่าย Microsoft Azure) โหลดไฟล์ของ GISTDA ได้หรือไม่ — รุ่น 2 (บันทึกผลให้ Claude อ่านได้เอง)
 # ทำงานทุกชั่วโมง (นาทีที่ 25) และกดสั่งทำงานเองได้ที่แท็บ Actions
-# ไม่แตะระบบเดิม ไม่บันทึกไฟล์ใด ๆ ลง Repository — ผลอยู่ในหน้า Actions เท่านั้น
-# ทดสอบเสร็จแล้ว ลบไฟล์นี้ทิ้งได้เลย
+# ไม่แตะระบบเดิม ไม่แตะหน้าแอป (branch main) — ผลบันทึกต่อท้ายไฟล์ results.csv ใน branch แยกชื่อ gistda-log
+# ทดสอบเสร็จแล้ว ลบไฟล์นี้และ branch gistda-log ทิ้งได้เลย
 name: GISTDA connectivity test
 
 on:
@@ -10,42 +10,67 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: gistda-test
+  cancel-in-progress: false
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
+      - uses: actions/checkout@v4
+
       - name: ลองโหลดไฟล์สรุปรายวันและ API ของ GISTDA
         shell: bash
         run: |
           set +e
           NOW=$(TZ=Asia/Bangkok date '+%Y-%m-%d %H:%M')
           IP=$(curl -s --max-time 10 https://api.ipify.org)
-          echo "## ทดสอบเมื่อ $NOW (เวลาไทย) · ที่อยู่เครื่อง GitHub: $IP" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| รายการ | ผล | HTTP | ขนาด (ไบต์) | เวลา (วิ) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          for K in 1 2; do
-            D=$(TZ=Asia/Bangkok date -d "-$K day" '+%Y%m%d')
-            Y=${D:0:4}
-            URL="https://disaster.gistda.or.th/api/v2/file/download?f=Fire/y${Y}/80_Report/Excel/N_Vi2_Day/N_Vi2_${D}.xlsx"
-            OUT=$(curl -s -o /tmp/f.xlsx -w '%{http_code} %{size_download} %{time_total}' --max-time 60 "$URL")
-            RC=$?
-            read CODE SIZE T <<< "$OUT"
-            if [ $RC -ne 0 ]; then RES="❌ เชื่อมต่อไม่ได้ (curl $RC)";
-            elif [ "$CODE" = "200" ] && [ "$(head -c 2 /tmp/f.xlsx)" = "PK" ]; then RES="✅ โหลดได้";
-            elif [ "$CODE" = "404" ]; then RES="⏳ ยังไม่เผยแพร่";
-            else RES="⚠️ ตอบกลับผิดปกติ"; fi
-            echo "| ไฟล์ N_Vi2_$D | $RES | $CODE | $SIZE | $T |" >> "$GITHUB_STEP_SUMMARY"
-            echo "ไฟล์ $D: $RES (HTTP $CODE, $SIZE ไบต์, $T วิ)"
-          done
-          # ทดสอบการเชื่อมต่อ API (ไม่ส่ง API Key จึงควรได้ 401/403 = เชื่อมต่อได้)
-          OUT=$(curl -s -o /dev/null -w '%{http_code} %{size_download} %{time_total}' --max-time 60 "https://api-gateway.gistda.or.th/api/2.0/resources/features/viirs/1day?limit=1&offset=0&pv_idn=65")
-          RC=$?
-          read CODE SIZE T <<< "$OUT"
-          if [ $RC -ne 0 ]; then RES="❌ เชื่อมต่อไม่ได้ (curl $RC)"; else RES="✅ เชื่อมต่อได้"; fi
-          echo "| API (ทดสอบการเชื่อมต่อ ไม่ใช้ Key) | $RES | $CODE | $SIZE | $T |" >> "$GITHUB_STEP_SUMMARY"
-          echo "API: $RES (HTTP $CODE)"
-          exit 0
+          try() { # $1=URL → พิมพ์ "ผล HTTP วินาที"
+            OUT=$(curl -s -o /tmp/f.xlsx -w '%{http_code} %{time_total}' --max-time 60 "$1"); RC=$?
+            read CODE T <<< "$OUT"
+            if [ $RC -ne 0 ]; then echo "ERR$RC $CODE $T";
+            elif [ "$CODE" = "200" ] && [ "$(head -c 2 /tmp/f.xlsx)" = "PK" ]; then echo "OK $CODE $T";
+            elif [ "$CODE" = "404" ]; then echo "NOTYET $CODE $T";
+            else echo "BAD $CODE $T"; fi
+          }
+          url() { D=$(TZ=Asia/Bangkok date -d "-$1 day" '+%Y%m%d'); echo "https://disaster.gistda.or.th/api/v2/file/download?f=Fire/y${D:0:4}/80_Report/Excel/N_Vi2_Day/N_Vi2_${D}.xlsx"; }
+          D1=$(TZ=Asia/Bangkok date -d '-1 day' '+%Y%m%d'); D2=$(TZ=Asia/Bangkok date -d '-2 day' '+%Y%m%d')
+          # ไฟล์เมื่อวาน: ลอง 3 ครั้ง เว้น 15 วินาที (ดูว่าการลองซ้ำแบบเว้นระยะช่วยหรือไม่)
+          A1=$(try "$(url 1)"); sleep 15; A2=$(try "$(url 1)"); sleep 15; A3=$(try "$(url 1)")
+          B1=$(try "$(url 2)")
+          OUT=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "https://api-gateway.gistda.or.th/api/2.0/resources/features/viirs/1day?limit=1&offset=0&pv_idn=65"); RC=$?
+          [ $RC -ne 0 ] && API="ERR$RC" || API="OK$OUT"
+          f() { echo "$1" | awk '{print $1}'; }
+          echo "$NOW,$D1,$(f "$A1"),$(f "$A2"),$(f "$A3"),$D2,$(f "$B1"),$API,$IP" > /tmp/line.csv
+          {
+            echo "## ทดสอบเมื่อ $NOW (เวลาไทย) · ที่อยู่เครื่อง GitHub: $IP"
+            echo ""
+            echo "| รายการ | ครั้งที่ 1 | ครั้งที่ 2 (+15 วิ) | ครั้งที่ 3 (+30 วิ) |"
+            echo "|---|---|---|---|"
+            echo "| ไฟล์ N_Vi2_$D1 (เมื่อวาน) | $A1 | $A2 | $A3 |"
+            echo "| ไฟล์ N_Vi2_$D2 (2 วันก่อน) | $B1 | | |"
+            echo "| API (ไม่ใช้ Key) | $API | | |"
+            echo ""
+            echo "OK = โหลดได้ · NOTYET = GISTDA ยังไม่เผยแพร่ · ERRxx = เชื่อมต่อไม่ได้ · BAD = ตอบกลับผิดปกติ"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/line.csv
+
+      - name: บันทึกผลต่อท้าย results.csv (branch gistda-log)
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin gistda-log >/dev/null 2>&1; then
+            git fetch -q --depth=1 origin gistda-log && git checkout -q -B gistda-log FETCH_HEAD
+          else
+            git checkout -q --orphan gistda-log && git rm -rq --cached . && rm -rf -- * .github 2>/dev/null; true
+          fi
+          [ -f results.csv ] || echo "เวลาไทย,ไฟล์เมื่อวาน,ครั้งที่1,ครั้งที่2,ครั้งที่3,ไฟล์2วันก่อน,ผล,API,IP" > results.csv
+          cat /tmp/line.csv >> results.csv
+          git add results.csv
+          git commit -q -m "ผลทดสอบ $(TZ=Asia/Bangkok date '+%Y-%m-%d %H:%M')"
+          git push -q origin gistda-log || (git pull -q --rebase origin gistda-log && git push -q origin gistda-log)
